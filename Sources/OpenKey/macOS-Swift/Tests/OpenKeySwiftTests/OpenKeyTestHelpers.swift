@@ -94,7 +94,7 @@ struct VirtualScreen {
         case 37: return caps ? "L" : "l"
         case 38: return caps ? "J" : "j"
         case 40: return caps ? "K" : "k"
-        case 41: return ";"
+        case 41: return caps ? ":" : ";"
         case 43: return ","
         case 45: return caps ? "N" : "n"
         case 46: return caps ? "M" : "m"

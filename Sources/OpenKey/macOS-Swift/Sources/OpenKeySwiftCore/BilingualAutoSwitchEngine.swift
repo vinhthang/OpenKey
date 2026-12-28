@@ -127,7 +127,7 @@ extension VietnameseEngineState {
             code: HookCodeState.willProcess,
             backspaceCount: UInt8(min(255, undo.replacedLengthOnScreen)),
             newCharCount: UInt8(min(255, utf16.count)),
-            extCode: 2,
+            extCode: HookExtCode.delete,
             shouldSendControlKey: false,
             utf16Chars: utf16,
             languageSwitchRequest: -1
@@ -653,7 +653,9 @@ extension VietnameseEngineState {
         let shiftedBreakChar = keyCodeToCharacter(UInt32(breakKeyCode) | (isCaps ? CAPS_MASK : 0))
         let breakChar: UInt16 = (baseBreakChar != 0) ? (shiftedBreakChar != 0 ? shiftedBreakChar : baseBreakChar) : 0
         let trailingCount = (breakChar != 0) ? 1 : 0
-        if trailingCount == 1 {
+        let breakCapsStatus: UInt8 = isCaps ? 1 : 0
+        let isCompoundBreak = !wordStartOk || isCompoundSeparatorKey(keyCode: breakKeyCode, capsStatus: breakCapsStatus)
+        if trailingCount == 1 && !isCompoundBreak {
             let origComposed = (replacementWord != nil && dict.vietnameseTypoCorrections[composedLower] == nil &&
                 dict.vietnameseBigramGrammar.values.allSatisfy({ !$0.hasSuffix(targetStr.lowercased()) })) ? fullRawStr : composed
 
@@ -805,13 +807,7 @@ extension VietnameseEngineState {
             }
             checkSpelling(forceCheckVowel: true)
             let hasDiacritic = (0..<Int(index)).contains { typingWord[$0].hasAnyDiacritic }
-            var composedChars: [Character] = []
-            for i in 0..<Int(index) {
-                let code = GET(typingWord[i])
-                let val = ((code & CHAR_CODE_MASK) != 0 || (code & PURE_CHARACTER_MASK) != 0) ? UInt16(code & 0xFFFF) : keyCodeToCharacter(code)
-                if let sc = UnicodeScalar(val), val != 0 { composedChars.append(Character(sc)) }
-            }
-            let composedStr = String(composedChars)
+            let composedStr = getComposedWordInternal()
             clearBuffersInternal()
             
             if !tempDisableKey && hasDiacritic && dict.isValidVietnameseSyllable(composedStr) {
@@ -831,7 +827,7 @@ extension VietnameseEngineState {
                     code: HookCodeState.willProcess,
                     backspaceCount: UInt8(min(255, savedEnKeys.count)),
                     newCharCount: UInt8(min(255, outUTF16.count)),
-                    extCode: 1,
+                    extCode: HookExtCode.wordBreak,
                     shouldSendControlKey: shouldSendCtrl,
                     utf16Chars: outUTF16,
                     languageSwitchRequest: 1

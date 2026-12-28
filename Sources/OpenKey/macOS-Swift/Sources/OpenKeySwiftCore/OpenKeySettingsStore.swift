@@ -262,10 +262,19 @@ import AppKit
         return excludedBundleIds.contains(bundleId) || SmartSwitchStore.shared.isExcluded(bundleId: bundleId)
     }
     
-    public func toggleAppExclusion(_ bundleId: String) {
-        let next = !isAppExcluded(bundleId)
-        SmartSwitchStore.shared.setExcluded(next, bundleId: bundleId)
+    public func setAppExcluded(_ excluded: Bool, bundleId: String) {
+        guard !bundleId.isEmpty else { return }
+        SmartSwitchStore.shared.setExcluded(excluded, bundleId: bundleId)
         excludedBundleIds = SmartSwitchStore.shared.excludedBundleIds
+    }
+
+    public func clearExcludedApps() {
+        SmartSwitchStore.shared.clearExcludedApps()
+        excludedBundleIds = SmartSwitchStore.shared.excludedBundleIds
+    }
+
+    public func toggleAppExclusion(_ bundleId: String) {
+        setAppExcluded(!isAppExcluded(bundleId), bundleId: bundleId)
     }
     
     public func resetSmartSwitchData() {

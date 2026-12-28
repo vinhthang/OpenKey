@@ -115,6 +115,64 @@ struct OpenKeyEventTapTests {
         let standard = KeystrokeInjector.determineStrategy(backspaceCount: 2, fixRecommendBrowser: false)
         #expect(standard == .standardBackspace)
     }
+
+    @Test("KeystrokeInjector selects pacedBackspace for Rusty Teams and stamps monotonic timestamps")
+    func keystrokeInjectorPacedAndTimestampedEvents() throws {
+        // 1. Rusty Teams selects pacedBackspace whenever backspaceCount > 0 (even if extCode == 4 or fixRecommendBrowser == false)
+        let rustyDefault = KeystrokeInjector.determineStrategy(backspaceCount: 2, fixRecommendBrowser: true, bundleId: "app.rusty-teams.teams", extCode: 0)
+        #expect(rustyDefault == .pacedBackspace(delayMicroseconds: KeystrokeInjector.defaultPacedDelayMicroseconds))
+
+        let rustyExt4 = KeystrokeInjector.determineStrategy(backspaceCount: 3, fixRecommendBrowser: false, bundleId: "app.rusty-teams.teams", extCode: 4)
+        #expect(rustyExt4 == .pacedBackspace(delayMicroseconds: KeystrokeInjector.defaultPacedDelayMicroseconds))
+
+        let rustyZero = KeystrokeInjector.determineStrategy(backspaceCount: 0, fixRecommendBrowser: true, bundleId: "app.rusty-teams.teams", extCode: 0)
+        #expect(rustyZero == .standardBackspace)
+
+        // 2. Monotonic non-zero timestamps & clean flags on synthetic events
+        let injector = KeystrokeInjector()
+        let ev1 = try #require(injector.makeKeyboardEvent(virtualKey: KeystrokeInjector.keyCodeDelete, keyDown: true))
+        let ev2 = try #require(injector.makeKeyboardEvent(virtualKey: KeystrokeInjector.keyCodeDelete, keyDown: false))
+        #expect(ev1.timestamp > 0, "Synthetic CGEvent must carry a non-zero uptime timestamp")
+        #expect(ev2.timestamp > ev1.timestamp, "Consecutive synthetic CGEvents must carry strictly increasing timestamps")
+        #expect(ev1.getIntegerValueField(.eventSourceUserData) == KeystrokeInjector.eventSourceUserData)
+        #expect(ev1.flags == .maskNonCoalesced)
+        let evWithEmptyFlags = try #require(injector.makeKeyboardEvent(virtualKey: KeystrokeInjector.keyCodeDelete, keyDown: true, flags: []))
+        #expect(evWithEmptyFlags.flags.contains(.maskNonCoalesced))
+
+        // 3. Paced replacement interleaves sleeps between backspaces and before Unicode commit
+        var trace: [String] = []
+        var timestamps: [CGEventTimestamp] = []
+        injector.executeReplacement(
+            strategy: .pacedBackspace(delayMicroseconds: 2_000),
+            backspaceCount: 2,
+            newChars: Array("ết".utf16),
+            postEvent: { ev in
+                let key = ev.getIntegerValueField(.keyboardEventKeycode)
+                let kind = (ev.type == .keyDown) ? "down" : "up"
+                trace.append("\(kind):\(key)")
+                timestamps.append(ev.timestamp)
+            },
+            sleepMicroseconds: { us in
+                trace.append("sleep:\(us)")
+            }
+        )
+        #expect(trace == ["down:51", "up:51", "sleep:2000", "down:51", "up:51", "sleep:2000", "down:0", "up:0"])
+        #expect(timestamps.count == 6)
+        for i in 1..<timestamps.count {
+            #expect(timestamps[i] > timestamps[i - 1], "Every posted event must have strictly monotonic timestamp")
+        }
+
+        // 4. Large backspace burst caps total sleep within maxTotalPacedDelayMicroseconds
+        var totalSlept: UInt32 = 0
+        injector.executeReplacement(
+            strategy: .pacedBackspace(delayMicroseconds: 2_000),
+            backspaceCount: 100,
+            newChars: [],
+            postEvent: { _ in },
+            sleepMicroseconds: { us in totalSlept &+= us }
+        )
+        #expect(totalSlept > 0 && totalSlept <= KeystrokeInjector.maxTotalPacedDelayMicroseconds)
+    }
     
     // REQ-006: InputSourceGuard compatibility check and repeated invocation safety
     @Test("InputSourceGuard repeated invocation safety")
@@ -788,6 +846,75 @@ struct OpenKeyEventTapTests {
         #expect(coord.isTrustPollingActive == false)
         #expect(state.setupCount == 4)
         #expect(state.statusCount == beforePollStatusCount + 1, "pollAccessibilityTrustOnce must increment onStatusChanged counter")
+    }
+
+    @Test("Bypass reasons and app exclusion toggles emit structured debug logs and sync excludedBundleIds")
+    func testBypassReasonLoggingAndExcludedAppsSync() throws {
+        let tempDir = FileManager.default.temporaryDirectory.appendingPathComponent("OpenKeyBypassLogs-\(UUID().uuidString)")
+        try FileManager.default.createDirectory(at: tempDir, withIntermediateDirectories: true)
+        defer { try? FileManager.default.removeItem(at: tempDir) }
+
+        let logger = OpenKeyLogger.shared
+        let settings = OpenKeySettingsStore.shared
+        let origDebug = settings.debugModeEnabled
+        let origExcluded = SmartSwitchStore.shared.excludedBundleIds
+        defer {
+            SmartSwitchStore.shared.excludedBundleIds = origExcluded
+            settings.excludedBundleIds = origExcluded
+            settings.debugModeEnabled = origDebug
+        }
+
+        logger.configureForTesting(logDirectoryURL: tempDir, appVersionStamp: "2.0.6-test", maxFileSizeBytes: 1024 * 1024)
+        settings.debugModeEnabled = true
+
+        // 1. setAppExcluded syncs both stores and logs mutation
+        let testBundle = "com.example.gemini.test"
+        settings.setAppExcluded(true, bundleId: testBundle)
+        #expect(settings.excludedBundleIds.contains(testBundle))
+        #expect(SmartSwitchStore.shared.isExcluded(bundleId: testBundle))
+
+        // 2. EventTapCoordinator logs explicit bypass reasons for each fast-bypass path
+        let coordinator = EventTapCoordinator()
+        #expect(coordinator.evaluateKeyEvent(KeyEventContext(
+            eventType: .keyDown, keyCode: 0, language: 1,
+            activeAppBundleId: testBundle, excludedBundleIds: [testBundle]
+        )) == .passThrough(resetSession: true))
+
+        #expect(coordinator.evaluateKeyEvent(KeyEventContext(
+            eventType: .keyDown, keyCode: 0, language: 1,
+            activeAppBundleId: "com.apple.Terminal"
+        )) == .passThrough(resetSession: true))
+
+        #expect(coordinator.evaluateKeyEvent(KeyEventContext(
+            eventType: .keyDown, keyCode: 0, language: 1,
+            activeAppBundleId: "com.apple.Safari", isSpotlightVisible: true
+        )) == .passThrough(resetSession: true))
+
+        #expect(coordinator.evaluateKeyEvent(KeyEventContext(
+            eventType: .keyDown, keyCode: 0, language: 1,
+            otherLanguage: true, activeAppBundleId: "com.apple.Safari", isCompatibleInputSource: false
+        )) == .passThrough(resetSession: true))
+
+        // 3. Removal & clearExcludedApps sync both stores and log
+        settings.setAppExcluded(false, bundleId: testBundle)
+        #expect(!settings.excludedBundleIds.contains(testBundle))
+        #expect(!SmartSwitchStore.shared.isExcluded(bundleId: testBundle))
+
+        settings.setAppExcluded(true, bundleId: "com.example.app1")
+        settings.setAppExcluded(true, bundleId: "com.example.app2")
+        settings.clearExcludedApps()
+        #expect(settings.excludedBundleIds.isEmpty)
+        #expect(SmartSwitchStore.shared.excludedBundleIds.isEmpty)
+
+        logger.flushForTesting()
+        let logContent = try String(contentsOf: tempDir.appendingPathComponent("openkey-debug.log"), encoding: .utf8)
+        #expect(logContent.contains("[SMART_SWITCH] setExcluded: bundleId='\(testBundle)', excluded=true"))
+        #expect(logContent.contains("[SMART_SWITCH] setExcluded: bundleId='\(testBundle)', excluded=false"))
+        #expect(logContent.contains("[SMART_SWITCH] clearExcludedApps"))
+        #expect(logContent.contains("[EVENT_TAP] Bypassing IME: reason=excludedApp, app=\(testBundle)"))
+        #expect(logContent.contains("[EVENT_TAP] Bypassing IME: reason=terminalApp, app=com.apple.Terminal"))
+        #expect(logContent.contains("[EVENT_TAP] Bypassing IME: reason=launcherOrSpotlight, app=com.apple.Safari"))
+        #expect(logContent.contains("[EVENT_TAP] Bypassing IME: reason=incompatibleInputSource, app=com.apple.Safari"))
     }
 }
 }

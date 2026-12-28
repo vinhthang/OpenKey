@@ -11,6 +11,7 @@ import OpenKeySwiftCore
     var shortcutError: String? = nil
     var recordedModifierFlags: NSEvent.ModifierFlags = []
     var isSyncingLaunchAtLogin: Bool = false
+    var excludedAppNames: [String: String] = [:]
 }
 
 public struct SettingsView: View {
@@ -133,6 +134,41 @@ public struct SettingsView: View {
                 Section(header: Label(l10n.sectionAppFixes, systemImage: "wrench.and.screwdriver")) {
                     Toggle(l10n.fixBrowser, isOn: $settings.fixRecommendBrowser)
                     Toggle(l10n.otherLanguage, isOn: $settings.otherLanguage)
+
+                    if !settings.excludedBundleIds.isEmpty {
+                        Divider()
+                        VStack(alignment: .leading, spacing: 6) {
+                            HStack {
+                                Text(l10n.excludedAppsTitle)
+                                    .font(.subheadline)
+                                    .bold()
+                                Spacer()
+                                Button(l10n.clearExcludedApps) {
+                                    settings.clearExcludedApps()
+                                }
+                                .controlSize(.small)
+                            }
+                            Text(l10n.excludedAppsSubtitle)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                            ForEach(Array(settings.excludedBundleIds).sorted(), id: \.self) { bundleId in
+                                HStack {
+                                    VStack(alignment: .leading, spacing: 1) {
+                                        Text(ui.excludedAppNames[bundleId] ?? bundleId)
+                                            .font(.callout)
+                                        Text(bundleId)
+                                            .font(.caption2)
+                                            .foregroundColor(.secondary)
+                                    }
+                                    Spacer()
+                                    Button(l10n.removeExcludedApp) {
+                                        settings.setAppExcluded(false, bundleId: bundleId)
+                                    }
+                                    .controlSize(.small)
+                                }
+                            }
+                        }
+                    }
                 }
                 
                 // 5. System Section
@@ -223,6 +259,7 @@ public struct SettingsView: View {
         .frame(width: 500, height: 640)
         .onAppear {
             checkLaunchAtLoginStatus()
+            refreshExcludedAppNames()
             setupEscapeMonitor()
         }
         .onDisappear {
@@ -231,6 +268,9 @@ public struct SettingsView: View {
         }
         .onChange(of: settings.uiLanguage) { _, _ in
             NSApp.keyWindow?.title = l10n.windowTitle
+        }
+        .onChange(of: settings.excludedBundleIds) { _, _ in
+            refreshExcludedAppNames()
         }
     }
     
@@ -281,6 +321,28 @@ public struct SettingsView: View {
         }
     }
     
+    private func refreshExcludedAppNames() {
+        var resolved: [String: String] = [:]
+        for bundleId in settings.excludedBundleIds {
+            if let cached = ui.excludedAppNames[bundleId] {
+                resolved[bundleId] = cached
+            } else {
+                resolved[bundleId] = appDisplayName(for: bundleId)
+            }
+        }
+        ui.excludedAppNames = resolved
+    }
+
+    private func appDisplayName(for bundleId: String) -> String {
+        if let running = NSRunningApplication.runningApplications(withBundleIdentifier: bundleId).first?.localizedName {
+            return running
+        }
+        if let url = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleId) {
+            return url.deletingPathExtension().lastPathComponent
+        }
+        return bundleId
+    }
+
     private func setupEscapeMonitor() {
         removeEscapeMonitor()
         ui.escapeEventMonitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown]) { event in

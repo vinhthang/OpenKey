@@ -214,7 +214,7 @@ extension VietnameseEngineState {
             hookOutput.newCharCount = hookOutput.backspaceCount
             hookOutput.backspaceCount = UInt8(Int(hookOutput.backspaceCount) + deltaBackSpace)
             if hookOutput.backspaceCount == 0 {
-                hookOutput.extCode = 4
+                hookOutput.extCode = HookExtCode.noEmptyBreaker
             }
         }
     }
@@ -615,7 +615,7 @@ extension VietnameseEngineState {
         hookOutput.code = HookCodeState.willProcess
         hookOutput.backspaceCount = 0
         hookOutput.newCharCount = 1
-        hookOutput.extCode = 4
+        hookOutput.extCode = HookExtCode.noEmptyBreaker
         typingWord[Int(index) - 1] = keyCode | TONEW_MASK | STANDALONE_MASK | (caps ? CAPS_MASK : 0)
         hookOutput.charData[0] = GET(typingWord[Int(index) - 1])
     }

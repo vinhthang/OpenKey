@@ -2046,5 +2046,46 @@ struct OpenKeyEngineTests {
         }
     }
 
+    @Test("Post-space compound separators do not capture pre-space Vietnamese words ('à :D ', 'ừ @axon ')")
+    func testPostSpaceCompoundSeparatorDoesNotCapturePreviousWord() {
+        OKEngineInit()
+        OKEngineSyncConfig(1, 0, 1, 1, 1, 1, 1, 0, 0, 0, 0)
+
+        let cases: [(String, String)] = [
+            ("af :D ", "à :D "),
+            ("uwf @axon ", "ừ @axon "),
+            ("cos / ko ", "có / ko "),
+            ("af - ok ", "à - ok ")
+        ]
+        for (input, expected) in cases {
+            OKEngineResetSession()
+            var s = VirtualScreen()
+            s.typeASCII(input)
+            #expect(s.text == expected, "Post-space separator '\(input)' must produce '\(expected)', got '\(s.text)'")
+        }
+    }
+
+    @Test("Compound-token separator restore does not arm single-backspace undo ('@axon-' + Backspace -> '@axon')")
+    func testCompoundSeparatorRestoreDoesNotArmSingleBackspaceUndo() {
+        OKEngineInit()
+        OKEngineSyncConfig(1, 0, 1, 1, 1, 1, 1, 0, 0, 0, 0)
+
+        // 1. Inside @mention / hyphenated identifier: '@axon-' + Backspace deletes '-' -> '@axon' (never '@ãon')
+        OKEngineResetSession()
+        var sMention = VirtualScreen()
+        sMention.typeASCII("@axon-")
+        #expect(sMention.text == "@axon-", "Expected '@axon-', got '\(sMention.text)'")
+        sMention.typeKey(51)
+        #expect(sMention.text == "@axon", "Backspace after '@axon-' must leave '@axon' (not revert to '@ãon'), got '\(sMention.text)'")
+
+        // 2. Standalone word Space restore still supports REQ-020 single-backspace undo ('boot ' + Backspace -> 'bôt')
+        OKEngineResetSession()
+        var sWord = VirtualScreen()
+        sWord.typeASCII("boot ")
+        #expect(sWord.text == "boot ")
+        sWord.typeKey(51)
+        #expect(sWord.text == "bôt", "Standalone Space auto-restore must preserve REQ-020 single-backspace undo, got '\(sWord.text)'")
+    }
+
 }
 }

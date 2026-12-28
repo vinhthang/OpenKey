@@ -47,6 +47,10 @@ public struct OpenKeyL10n: Sendable {
     public var sectionAppFixes: String { isVietnamese ? "Tương thích ứng dụng" : "App Compatibility" }
     public var fixBrowser: String { isVietnamese ? "Sửa lỗi gợi ý tự động trên trình duyệt & IDE" : "Fix autocomplete issues in browsers & IDEs" }
     public var otherLanguage: String { isVietnamese ? "Tự tắt khi dùng bố cục bàn phím khác (Dvorak/Colemak)" : "Bypass on non-QWERTY / non-English layouts" }
+    public var excludedAppsTitle: String { isVietnamese ? "Ứng dụng đang tắt tiếng Việt" : "Bypassed Apps" }
+    public var excludedAppsSubtitle: String { isVietnamese ? "OpenKey tạm bỏ qua bộ gõ trong các ứng dụng sau:" : "Vietnamese input is currently bypassed in these apps:" }
+    public var clearExcludedApps: String { isVietnamese ? "Xóa tất cả" : "Clear All" }
+    public var removeExcludedApp: String { isVietnamese ? "Bật lại" : "Re-enable" }
     
     // System Section
     public var sectionSystem: String { isVietnamese ? "Hệ thống" : "System" }

@@ -59,6 +59,15 @@ public final class SmartSwitchStore: @unchecked Sendable {
         let list = Array(_excludedBundleIds).sorted()
         lock.unlock()
         UserDefaults.standard.set(list, forKey: Self.excludedBundleIdsKey)
+        OpenKeyLogger.shared.log(.smartSwitch, "setExcluded: bundleId='\(bundleId)', excluded=\(excluded)")
+    }
+
+    public func clearExcludedApps() {
+        lock.lock()
+        _excludedBundleIds.removeAll()
+        lock.unlock()
+        UserDefaults.standard.removeObject(forKey: Self.excludedBundleIdsKey)
+        OpenKeyLogger.shared.log(.smartSwitch, "clearExcludedApps")
     }
     
     public func resetSmartSwitchData() {

@@ -173,6 +173,27 @@ public enum HookCodeState {
     public static let restoreAndStartNewSession: UInt8 = 4
 }
 
+public enum HookExtCode {
+    public static let none: UInt8 = 0
+    public static let wordBreak: UInt8 = 1
+    public static let delete: UInt8 = 2
+    public static let characterOrSeparator: UInt8 = 3
+    public static let noEmptyBreaker: UInt8 = 4
+}
+
+@inline(__always)
+public func isCompoundSeparatorKey(keyCode: UInt16, capsStatus: UInt8) -> Bool {
+    let isShift = (capsStatus == 1)
+    return (keyCode == KEY_DOT && !isShift) ||
+        (keyCode == KEY_MINUS) ||
+        (keyCode == KEY_EQUALS && !isShift) ||
+        (keyCode == KEY_SLASH && !isShift) ||
+        (keyCode == KEY_BACK_SLASH && !isShift) ||
+        (keyCode == KEY_7 && isShift) ||
+        (keyCode == KEY_2 && isShift) ||
+        (keyCode == KEY_SEMICOLON && isShift)
+}
+
 // MARK: - Phonotactic Helper Utilities
 
 @inline(__always)
