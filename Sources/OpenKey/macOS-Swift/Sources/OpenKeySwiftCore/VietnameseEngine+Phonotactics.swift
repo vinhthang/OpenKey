@@ -482,7 +482,13 @@ extension VietnameseEngineState {
     func insertAOE(data: UInt16, caps: Bool) {
         findAndCalculateVowel()
         let vsi = Int(vowelStartIndex), vei = Int(vowelEndIndex)
-        if vsi <= vei { for ii in vsi...vei { typingWord[ii] &= ~TONEW_MASK } }
+        var firstChanged = Int(index)
+        if vsi <= vei {
+            for ii in vsi...vei where typingWord[ii].hasHornOrBreve {
+                typingWord[ii] &= ~TONEW_MASK
+                firstChanged = min(firstChanged, ii)
+            }
+        }
         hookOutput.code = HookCodeState.willProcess; hookOutput.backspaceCount = 0
         guard index > 0 else { return }
         
@@ -504,6 +510,12 @@ extension VietnameseEngineState {
                 break
             }
             hookOutput.charData[Int(index) - 1 - ii] = GET(typingWord[ii])
+        }
+        // "ươ" + "o" -> "uô": the "u" left of the matched key lost its horn and must be redrawn too.
+        while Int(index) - Int(hookOutput.backspaceCount) > firstChanged {
+            let ii = Int(index) - Int(hookOutput.backspaceCount) - 1
+            hookOutput.charData[Int(index) - 1 - ii] = GET(typingWord[ii])
+            hookOutput.backspaceCount += 1
         }
         hookOutput.newCharCount = hookOutput.backspaceCount
     }

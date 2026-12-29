@@ -142,7 +142,6 @@ public struct OKHookSnapshot: Sendable, Equatable {
     public var extCode: UInt8
     public var shouldSendControlKey: Bool
     public var utf16Chars: [UInt16]
-    public var languageSwitchRequest: Int8
     
     public init(
         code: UInt8 = 0,
@@ -150,8 +149,7 @@ public struct OKHookSnapshot: Sendable, Equatable {
         newCharCount: UInt8 = 0,
         extCode: UInt8 = 0,
         shouldSendControlKey: Bool = false,
-        utf16Chars: [UInt16] = [],
-        languageSwitchRequest: Int8 = -1
+        utf16Chars: [UInt16] = []
     ) {
         self.code = code
         self.backspaceCount = backspaceCount
@@ -159,7 +157,6 @@ public struct OKHookSnapshot: Sendable, Equatable {
         self.extCode = extCode
         self.shouldSendControlKey = shouldSendControlKey
         self.utf16Chars = utf16Chars
-        self.languageSwitchRequest = languageSwitchRequest
     }
 }
 

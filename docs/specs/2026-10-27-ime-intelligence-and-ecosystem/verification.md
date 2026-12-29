@@ -1372,3 +1372,51 @@ Verified active OpenKeySwift daemon running at /Applications/OpenKeySwift.app (P
 ==================================================================
 All real-system load tests passed successfully!
 ```
+
+---
+
+## 24. Task 28: Edit Integrity, Log Privacy & Injection Rules (`REQ-031`..`REQ-033`, `ADR-031`..`ADR-033`)
+
+### 24.1 Planned checks
+| Acceptance criterion | Check |
+| :--- | :--- |
+| `AC-031-1`, `AC-031-2` | `OpenKeyEventTapTests` strategy, pacing and `keyCodeUnicode` tests |
+| `AC-032-1` | `vietnameseCompoundsAreKept`, `codeCompoundsAreRestored`, `deletedSeparatorNeverEatsEarlierText`, `irregularSeparatorsAreCounted`, `restoredCompoundForgetsComposedState` |
+| `AC-032-2` | `identicalRestoreIsNoOp`, `circumflexAfterHornClusterRedrawsWholeCluster`, `midSentenceEditingFuzz` |
+| `AC-033-1` | `bypassedKeysAreNotLogged`, `tapDisableIsLogged` |
+| `AC-033-2` | `timestampsAreCapturedAtCallSite`, `nonAppProcessesDoNotUseTheLiveLog` |
+
+### 24.2 Run 1 — 2026-12-29 (RED)
+- Before the fixes, 9 of the 11 new tests failed. The fuzz test passed only because persisted settings had disabled composition. After its setup was corrected it failed at seed 5: `dduwowc <<o` showed `đưôc` while the engine held `đuôc`.
+- A separate scratch fuzzer (60,000 sessions) found 125 cases that changed earlier text and 25 buffer mismatches. Shortest: `casi/`, Backspace ×3, Space turned `xin chàco` into `xincasi/c o`.
+- After the first fixes that fuzzer still found 5 mismatches (`nguwowif.ban `, Backspace ×5). `restoredCompoundForgetsComposedState` reproduced them and failed.
+
+### 24.3 Run 2 — 2026-12-29 (GREEN)
+- `swift test --package-path Sources/OpenKey/macOS-Swift`: 99 tests in 6 suites passed, exit 0.
+- Scratch fuzzer against the fixed core: 90,000 sessions, 0 failures.
+- `swift build -c release`: exit 0. `sync_shared_lexicon.py --check` and `git diff --check`: clean.
+
+- `validate_specs.py --check-paths`: **fails**, exit 1, 99 errors against 96 at `f728781`. The three added errors are the package-wide "no declared AC" error for `REQ-031`..`REQ-033`: the validator only reads a section headed `## Requirements`, and this package uses `## 2. Normative Requirements`.
+
+### 24.4 Run 3 — 2026-12-29 (homograph compounds)
+- RED: `homographCompoundsAreKept` failed for `max-soos`, `sex/ddax`, `vex-tooi` and `anh/sex`.
+- GREEN: 101 tests in 6 suites passed, exit 0. Scratch fuzzer: 90,000 sessions, 0 failures.
+- `reopenedSegmentStaysInCompound` covers behavior that already worked. It fails when `wordStartOk` is restored to `true` unconditionally, which no earlier test caught.
+
+### 24.5 Run 4 — 2026-12-30 (deploy)
+- `build-app.sh`: exit 0, build `1.20261229174526`, signed by `OpenKey Local Signer` with the same designated requirement as the replaced build `1.20261228043637`. Built with the script's deploy step off, then installed by hand from `build/`.
+- The installed binary's SHA-256 matches the build output, and `codesign --verify --deep --strict` passes.
+- The restarted process holds one enabled, active event tap (`CGGetEventTapList`), so the Accessibility grant carried over. No typing was checked in this run.
+
+### 24.6 Run 5 — 2026-12-30 (third review)
+- RED: `englishHomographCompoundsAreRestored` and `reopenedWordKeepsRawKeystrokes` failed with 17 issues. Three expectations were wrong and were corrected before GREEN: `docs/<Backspace><Space>` must equal plain `docs ` (`dóc ` in V mode), and `maps` is not in the lexicon.
+- GREEN: 103 tests in 6 suites passed, exit 0. `reopenedWordKeepsRawKeystrokes` fails with the reopen fix disabled. Scratch fuzzer: 90,000 sessions, 0 failures. Release build: exit 0. Lexicon check and `git diff --check`: clean.
+- Lexicon comparison (2,391 words as `<word>-width`): 73 differed from `f728781` before the fix, 1 after (`gif`, kept as `gì`). None of 10,477 compared inputs changed in an unintended way.
+- `swift test --sanitize=thread` on the edit-integrity and event-tap suites: 38 tests pass, but it **exits 1** with one data race on `OpenKeySettingsStore.language`. It is test-only: a test thread writes it while the main queue reads it. The app reads and writes it on the main thread, where the event tap runs. The file is unchanged since `f728781`.
+
+### 24.7 Run 6 — 2026-12-30 (deploy)
+- Installed build `1.20261229200810` the same way as Run 4. The SHA-256 matches the build output, the signature is valid, and the restarted process holds one enabled, active event tap. No typing was checked in this run.
+
+### 24.8 Not run
+- `scripts/real-system-load-test.swift` (Task 28.8). It posts keys system-wide and takes focus. Its keys are tagged so the live app ignores them, so it exercises the linked engine, not the installed one.
+- No check has been made in the live Gemini app. The user's Gemini report has not been reproduced, so its link to `REQ-032` is a hypothesis.

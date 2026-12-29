@@ -80,7 +80,6 @@ final class VietnameseEngineState: @unchecked Sendable {
     // Multi-word context look-back, undo, and context guards (REQ-018, REQ-019, REQ-020, REQ-023)
     var previousWords: [PreviousWordEntry] = []
     var sentenceEndedWithPunctuation: Bool = false
-    var consecutiveEnglishWordCount: Int = 0
     var autoRestoreUndoState: AutoRestoreUndoSnapshot? = nil
     var undoneRawWord: String? = nil
     var hasDigitPrefix: Bool = false
@@ -89,8 +88,18 @@ final class VietnameseEngineState: @unchecked Sendable {
     struct CompoundSegmentRecord {
         var screenLength: Int
         var rawKeys: [UInt32]
-        var separatorKey: UInt32
+        /// Mirrors the on-screen run between this segment and the next one, including repeats ("//") and digits ("/1").
+        var separatorKeys: [UInt32]
         var wasTransformed: Bool
+        var isVietnamese: Bool
+        /// Typed as an English word that composed into Vietnamese ("max" -> "mã").
+        var isEnglishHomograph: Bool
+        var startedAtWordStart: Bool
+
+        /// "và/", "nam-": Vietnamese text rather than a path or identifier.
+        var isVietnameseCompoundPart: Bool {
+            isVietnamese && separatorKeys.allSatisfy { $0 == UInt32(KEY_SLASH) || $0 == UInt32(KEY_MINUS) }
+        }
     }
     var compoundSegments: [CompoundSegmentRecord] = []
     
@@ -124,7 +133,6 @@ final class VietnameseEngineState: @unchecked Sendable {
         var newCharCount: UInt8 = 0
         var extCode: UInt8 = 0
         var charData = [UInt32](repeating: 0, count: 32)
-        var languageSwitchRequest: Int8 = -1
     }
     var hookOutput = HookOutput()
     
@@ -193,7 +201,7 @@ final class VietnameseEngineState: @unchecked Sendable {
         isCorrect = false; isChanged = false; vowelCount = 0; vowelStartIndex = 0; vowelEndIndex = 0; vowelWillSetMark = 0
         isRestoredW = false; keyForAEO = 0; isCheckedGrammar = false; isCaps = false; spaceCount = 0; isCharKeyCode = false
         specialChar.removeAll(); useSpellCheckingBefore = vCheckSpelling; willTempOffEngine = false
-        previousWords.removeAll(); consecutiveEnglishWordCount = 0
+        previousWords.removeAll()
         autoRestoreUndoState = nil; undoneRawWord = nil
         hasDigitPrefix = false; wordStartOk = true
         sentenceEndedWithPunctuation = false
@@ -245,7 +253,7 @@ final class VietnameseEngineState: @unchecked Sendable {
     func resetSession() -> Bool {
         lock.lock()
         defer { lock.unlock() }
-        let wasDirty = index > 0 || stateIndex > 0 || rawStateIndex > 0 || !specialChar.isEmpty || !typingStates.isEmpty || spaceCount > 0 || !previousWords.isEmpty || consecutiveEnglishWordCount > 0 || autoRestoreUndoState != nil || undoneRawWord != nil || hasDigitPrefix || !wordStartOk || sentenceEndedWithPunctuation || willTempOffEngine
+        let wasDirty = index > 0 || stateIndex > 0 || rawStateIndex > 0 || !specialChar.isEmpty || !typingStates.isEmpty || spaceCount > 0 || !previousWords.isEmpty || autoRestoreUndoState != nil || undoneRawWord != nil || hasDigitPrefix || !wordStartOk || sentenceEndedWithPunctuation || willTempOffEngine
         clearBuffersInternal()
         specialChar.removeAll()
         typingStates.removeAll()
@@ -254,7 +262,6 @@ final class VietnameseEngineState: @unchecked Sendable {
         lastSpaceUptime = 0
         willTempOffEngine = false
         previousWords.removeAll()
-        consecutiveEnglishWordCount = 0
         autoRestoreUndoState = nil
         undoneRawWord = nil
         hasDigitPrefix = false
@@ -474,10 +481,6 @@ public func OKEngineKeyCodeToChar(_ keyCodeWithCaps: UInt32) -> UInt16 {
     keyCodeToCharacter(keyCodeWithCaps)
 }
 
-public func OKEngineHandleEnglishModeKeyEvent(_ keyCode: UInt16, _ capsStatus: UInt8, _ otherControlKey: Bool) -> OKHookSnapshot {
-    VietnameseEngineState.shared.handleEnglishModeKeyEvent(keyCode: keyCode, capsStatus: capsStatus, otherControlKey: otherControlKey)
-}
-
 public enum VietnameseEngine {
     public static func lastPreviousWord() -> String? {
         VietnameseEngineState.shared.lastPreviousWord()
@@ -497,7 +500,6 @@ extension VietnameseEngineState {
         hookOutput.newCharCount = 0
         hookOutput.extCode = 0
         hookOutput.charData[0] = 0
-        hookOutput.languageSwitchRequest = -1
         
         // Single-backspace undo of auto-restore (REQ-020)
         if keyCode == KEY_DELETE && capsStatus == 0 && !otherControlKey {
@@ -546,6 +548,9 @@ extension VietnameseEngineState {
         // D33: Digit at start of word (REQ-023)
         if index == 0 && isNumberKey(keyCode) && capsStatus == 0 {
             specialChar.append(UInt32(keyCode))
+            if !compoundSegments.isEmpty {
+                compoundSegments[compoundSegments.count - 1].separatorKeys.append(UInt32(keyCode))
+            }
             hookOutput.extCode = HookExtCode.characterOrSeparator
             startNewSessionInternal()
             hasDigitPrefix = true
@@ -570,13 +575,14 @@ extension VietnameseEngineState {
             specialChar.removeAll()
             typingStates.removeAll()
             previousWords.removeAll()
-            consecutiveEnglishWordCount = 0
             compoundSegments.removeAll()
             wordStartOk = true
         } else {
             let preSaveScreenLen = Int(index)
             let preSaveRawKeys = Array(rawKeyStates[0..<Int(rawStateIndex)])
             let preSaveTransformed = (0..<preSaveScreenLen).contains { typingWord[$0].hasAnyDiacritic }
+            let preSaveRaw = keysToString(preSaveRawKeys)
+            let preSaveIsVietnamese = isVietnameseWord(composed: getComposedWordInternal(), raw: preSaveRaw)
             saveWord()
             let sepEntry = UInt32(keyCode) | (isCaps ? CAPS_MASK : 0)
             specialChar.append(sepEntry)
@@ -586,13 +592,17 @@ extension VietnameseEngineState {
                     compoundSegments.append(CompoundSegmentRecord(
                         screenLength: preSaveScreenLen,
                         rawKeys: preSaveRawKeys,
-                        separatorKey: sepEntry,
-                        wasTransformed: preSaveTransformed
+                        separatorKeys: [sepEntry],
+                        wasTransformed: preSaveTransformed,
+                        isVietnamese: preSaveIsVietnamese,
+                        isEnglishHomograph: preSaveTransformed && VietnameseDictionary.shared.isEnglishWord(preSaveRaw.lowercased()),
+                        startedAtWordStart: wordStartOk
                     ))
+                } else if !compoundSegments.isEmpty {
+                    compoundSegments[compoundSegments.count - 1].separatorKeys.append(sepEntry)
                 }
                 wordStartOk = false
                 previousWords.removeAll()
-                consecutiveEnglishWordCount = 0
             } else {
                 compoundSegments.removeAll()
                 wordStartOk = true
@@ -643,7 +653,6 @@ extension VietnameseEngineState {
             }
         } else if spaceCount > 1 {
             previousWords.removeAll()
-            consecutiveEnglishWordCount = 0
         }
         wordStartOk = true
         hasDigitPrefix = false
@@ -657,8 +666,22 @@ extension VietnameseEngineState {
         hookOutput.extCode = HookExtCode.delete
         if !specialChar.isEmpty {
             specialChar.removeLast()
+            if let last = compoundSegments.indices.last, !compoundSegments[last].separatorKeys.isEmpty {
+                compoundSegments[last].separatorKeys.removeLast()
+            }
             if specialChar.isEmpty {
+                let reopened = compoundSegments.popLast()
                 restoreLastTypingState()
+                if let reopened {
+                    wordStartOk = reopened.startedAtWordStart
+                    if reopened.wasTransformed {
+                        // typingStates only holds composed letters; without the keystrokes "dóc" no longer reads as "docs".
+                        rawStateIndex = UInt8(reopened.rawKeys.count)
+                        for (i, key) in reopened.rawKeys.enumerated() { rawKeyStates[i] = key }
+                    }
+                } else if index == 0 && specialChar.isEmpty {
+                    wordStartOk = true
+                }
             }
         } else if spaceCount > 0 {
             spaceCount -= 1
@@ -938,8 +961,7 @@ extension VietnameseEngineState {
                 newCharCount: 0,
                 extCode: hookOutput.extCode,
                 shouldSendControlKey: false,
-                utf16Chars: [],
-                languageSwitchRequest: hookOutput.languageSwitchRequest
+                utf16Chars: []
             )
         }
         
@@ -977,8 +999,7 @@ extension VietnameseEngineState {
             newCharCount: UInt8(chars.count),
             extCode: hookOutput.extCode,
             shouldSendControlKey: shouldSendControl,
-            utf16Chars: chars,
-            languageSwitchRequest: hookOutput.languageSwitchRequest
+            utf16Chars: chars
         )
     }
 }

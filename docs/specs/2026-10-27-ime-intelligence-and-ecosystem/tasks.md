@@ -159,4 +159,16 @@
 - [x] **27.3**: Implement idempotent `"I"` / `replacementWord == composed` handling in `BilingualAutoSwitchEngine.swift`, word-initial standalone `w` auto-revert + startup dictionary pre-warming + dirty-gated `OKEngineResetSession` logging in `VietnameseEngine.swift`, and candidate staleness check in `CandidateBarController.swift`.
 - [x] **27.4**: Run `rtk swift test --package-path Sources/OpenKey/macOS-Swift`, rebuild and deploy `/Applications/OpenKeySwift.app` via `build-app.sh`, run `scripts/real-system-load-test.swift`, and record verbatim verification evidence in `verification.md`.
 
-
+## Task 28: Edit Integrity, Log Privacy & Undocumented Injection Rules (`REQ-031`..`REQ-033`, `ADR-031`..`ADR-033`)
+- [x] **28.1**: Write failing tests in `OpenKeyEditIntegrityTests.swift` for `REQ-032` and `REQ-033`, including the seeded `midSentenceEditingFuzz`.
+- [x] **28.2**: Fix `REQ-032` in `VietnameseEngine.swift`, `VietnameseEngine+Phonotactics.swift` and `BilingualAutoSwitchEngine.swift`.
+- [x] **28.3**: Fix `REQ-033` in `EventTapCoordinator.swift` and `OpenKeyLogger.swift`; isolate the logger in `cohesionAndLoggerQueueSerialization`.
+- [x] **28.4**: Remove the unreachable English-mode replay and annotate `REQ-019`.
+- [x] **28.5**: Document the shipped injection rules as `REQ-031`.
+- [x] **28.6**: Build with `build-app.sh` and install over `/Applications/OpenKeySwift.app`, approved by the owner on 2026-12-30 (`verification.md` 24.5).
+- [x] **28.7**: Limit the English exclusion in `isVietnameseWord(composed:raw:)` to `englishPriorityWords`, and cover reopened segments (`homographCompoundsAreKept`, `reopenedSegmentStaysInCompound`).
+- [ ] **28.8**: Run `scripts/real-system-load-test.swift` and check mid-sentence typing in Gemini.
+- [x] **28.9**: Restore English compounds whose toned parts are all English homographs (`CompoundSegmentRecord.isEnglishHomograph`, `tryRestoreCompoundToken`, `englishHomographCompoundsAreRestored`).
+- [x] **28.10**: Keep raw keystrokes when a closed word is reopened (`handleDeleteKey`, `reopenedWordKeepsRawKeystrokes`).
+- [x] **28.11**: Remove the unread `languageSwitchRequest` and `consecutiveEnglishWordCount` (`REQ-019`, `REQ-029`).
+- [x] **28.12**: Install the build containing 28.9 to 28.11, approved by the owner on 2026-12-30 (`verification.md` 24.7).

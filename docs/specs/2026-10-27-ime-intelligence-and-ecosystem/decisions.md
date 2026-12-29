@@ -391,4 +391,26 @@
   - Disabling standalone `w` → `ư` globally at `index == 0` (rejected because typing `w` for `ư` / `w-r` for `ử` is standard Telex behavior tested in `REQ-009`).
 - **Consequences**: Zero false anagram candidates on incomplete Vietnamese stems, zero redundant backspaces on `"I "`, instant live `"we"`/`"with"`/`"what"`/`"when"` composition without `w-w` escaping, zero first-keystroke dictionary stalls, and clean diagnostic logs.
 
+---
 
+## `ADR-031` — Bundle-Keyed Injection Strategy and Key Code `0x5F` (`REQ-031`)
+- **State**: `Accepted`
+- **Context**: `f728781` paced Backspaces for Rusty Teams without recording the failure it addressed. Unicode events posted on key code `0` collide with a physically held `A` during fast rollover.
+- **Decision**: Keep strategy selection a pure function of bundle ID; pace only Rusty Teams; post Unicode on `0x5F` (`kVK_JIS_KeypadComma`).
+- **Rejected Alternatives**: Pacing every app (adds 2 ms per Backspace on the tap thread everywhere). Detecting the text engine at runtime (needs an accessibility round trip per replacement).
+- **Inversion bound**: Reconsider runtime detection once more than three apps need pacing.
+- **Open risk**: The Gemini breaker rule has unit coverage only. It has not been observed in the live Gemini app.
+
+## `ADR-032` — Repair Engine Bookkeeping Instead of Reading the Host Text (`REQ-032`)
+- **State**: `Accepted`
+- **Context**: `compoundSegments` and `typingStates` outlived the text they described, so a later word break deleted `segment + 1` characters that were no longer there. `insertAOE` cleared the horn of a vowel left of the redrawn range.
+- **Decision**: Make `separatorKeys` mirror the separators on screen, pop segments on deletion, clear saved states on compound restore, and extend the redraw to the first changed vowel. Decide Vietnamese compounds per segment with `isVietnameseWord`.
+- **Rejected Alternatives**: Verifying the text before the caret through Accessibility before each replacement (latency on the tap thread, and unsupported by several hosts). Disabling compound restore (breaks `REQ-023`: `foo.bars`).
+- **Inversion bound**: Reconsider the Accessibility check if a host is shown to alter text without a key or mouse event.
+- **Trade-off**: A token of valid Vietnamese syllables joined by `/` or `-` is now kept even if it was meant as a path. Homographs count as Vietnamese when every part can be Vietnamese, so `as/is` becomes `á/í` and `max/min` becomes `mã/min`. When another part cannot be Vietnamese and no toned part is only Vietnamese, the token is read as English, so `sẽ-update` becomes `sex-update`. English words missing from the lexicon (`maps`, `tips`) are not recognized as homographs.
+
+## `ADR-033` — Log Bypass Reasons, Not Keys; Bind the Live Log to the App Bundle (`REQ-033`)
+- **State**: `Accepted`
+- **Context**: `evaluateKeyEvent` logged `keyCode` before any bypass check, and every process linking `OpenKeySwiftCore` shared the live log path, including `swift test`.
+- **Decision**: Log after the bypass checks, capture the timestamp at the call, and choose the directory from `Bundle.main.bundleIdentifier`.
+- **Rejected Alternatives**: Requiring each test to call `configureForTesting` (one missed call erases user data, which is what happened).

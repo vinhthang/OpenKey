@@ -22,6 +22,7 @@ public final class EventTapCoordinator: @unchecked Sendable {
     private var notificationTokens: [NSObjectProtocol] = []
     private let settings = OpenKeySettingsStore.shared
     private let injector = KeystrokeInjector.shared
+    private let logger: OpenKeyLogger
     
     // State tracking for hotkey handling
     private var swallowNextKeyUp: Bool = false
@@ -34,7 +35,8 @@ public final class EventTapCoordinator: @unchecked Sendable {
     public var promptOnUntrusted: Bool = true
     public var isTrustPollingActive: Bool { trustPollingTimer != nil }
     
-    public init() {
+    public init(logger: OpenKeyLogger = .shared) {
+        self.logger = logger
         if let frontmost = NSWorkspace.shared.frontmostApplication?.bundleIdentifier,
            frontmost != "com.tuyenmai.openkey.swift" {
             settings.activeAppBundleId = frontmost
@@ -298,36 +300,35 @@ public final class EventTapCoordinator: @unchecked Sendable {
         
         // 4.1. Secure Input Protection (REQ-001, ADR-001, REQ-013)
         if context.isSecureInput {
-            OpenKeyLogger.shared.log(.eventTap, "Secure input active — keystroke redacted, bypassing IME")
+            logger.log(.eventTap, "Secure input active — keystroke redacted, bypassing IME")
             AutoWordingEngine.shared.clearCandidates()
             return .passThrough(resetSession: true)
         }
         
-        OpenKeyLogger.shared.log(.eventTap, "evaluateKeyEvent: type=\(context.eventType), keyCode=\(context.keyCode), app=\(context.activeAppBundleId ?? "none")")
-        
         // 5. Bypass on Command/Control/Option shortcuts
         if context.flags.contains(.maskCommand) || context.flags.contains(.maskControl) || context.flags.contains(.maskAlternate) {
+            logger.log(.eventTap, "Bypassing IME: reason=shortcut, app=\(context.activeAppBundleId ?? "none")")
             return .passThrough(resetSession: true)
         }
         
         // 6-9. Fast bypass checks
         if EventTapCoordinator.isTerminalApp(bundleId: context.activeAppBundleId) {
-            OpenKeyLogger.shared.log(.eventTap, "Bypassing IME: reason=terminalApp, app=\(context.activeAppBundleId ?? "none")")
+            logger.log(.eventTap, "Bypassing IME: reason=terminalApp, app=\(context.activeAppBundleId ?? "none")")
             return .passThrough(resetSession: true)
         }
         let isExcluded = context.excludedBundleIds.map { idSet in
             context.activeAppBundleId.map { idSet.contains($0) } ?? false
         } ?? SmartSwitchStore.shared.isExcluded(bundleId: context.activeAppBundleId)
         if isExcluded {
-            OpenKeyLogger.shared.log(.eventTap, "Bypassing IME: reason=excludedApp, app=\(context.activeAppBundleId ?? "none")")
+            logger.log(.eventTap, "Bypassing IME: reason=excludedApp, app=\(context.activeAppBundleId ?? "none")")
             return .passThrough(resetSession: true)
         }
         if context.isSpotlightVisible || EventTapCoordinator.isLauncherApp(bundleId: context.activeAppBundleId) {
-            OpenKeyLogger.shared.log(.eventTap, "Bypassing IME: reason=launcherOrSpotlight, app=\(context.activeAppBundleId ?? "none")")
+            logger.log(.eventTap, "Bypassing IME: reason=launcherOrSpotlight, app=\(context.activeAppBundleId ?? "none")")
             return .passThrough(resetSession: true)
         }
         if context.otherLanguage && !context.isCompatibleInputSource {
-            OpenKeyLogger.shared.log(.eventTap, "Bypassing IME: reason=incompatibleInputSource, app=\(context.activeAppBundleId ?? "none")")
+            logger.log(.eventTap, "Bypassing IME: reason=incompatibleInputSource, app=\(context.activeAppBundleId ?? "none")")
             return .passThrough(resetSession: true)
         }
         
@@ -337,10 +338,12 @@ public final class EventTapCoordinator: @unchecked Sendable {
         let capsStatus: UInt8 = context.flags.contains(.maskShift) ? 1 : (context.flags.contains(.maskAlphaShift) ? 2 : 0)
         
         if context.language == 0 {
+            logger.log(.eventTap, "Bypassing IME: reason=englishMode, app=\(context.activeAppBundleId ?? "none")")
             return .passThrough(resetSession: false)
         }
         
-        // 10. Engine Evaluation
+        // 10. Engine Evaluation. The engine logs the key itself, so keycodes never reach the log on a bypass path.
+        logger.log(.eventTap, "evaluateKeyEvent: type=\(context.eventType), app=\(context.activeAppBundleId ?? "none")")
         let snapshot = OKEngineHandleKeyEvent(UInt16(context.keyCode), capsStatus, otherControlKey)
         if snapshot.code == HookCodeState.doNothing {
             return .passThrough(resetSession: false)
@@ -359,12 +362,17 @@ public final class EventTapCoordinator: @unchecked Sendable {
         )
     }
     
+    func recoverFromTapDisable(_ type: CGEventType) {
+        logger.log(.eventTap, "Event tap disabled: reason=\(type == .tapDisabledByTimeout ? "timeout" : "userInput"), re-enabling")
+        if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
+        resetTapInteractionState()
+    }
+
     // MARK: - Live Event Tap Callback Handler
     fileprivate func handleEvent(proxy: CGEventTapProxy, type: CGEventType, event: CGEvent) -> Unmanaged<CGEvent>? {
         // 1. Timeout / Disabled Recovery
         if type == .tapDisabledByTimeout || type == .tapDisabledByUserInput {
-            if let tap = eventTap { CGEvent.tapEnable(tap: tap, enable: true) }
-            resetTapInteractionState()
+            recoverFromTapDisable(type)
             return Unmanaged.passUnretained(event)
         }
         

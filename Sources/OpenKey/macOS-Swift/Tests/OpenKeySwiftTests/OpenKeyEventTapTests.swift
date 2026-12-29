@@ -83,6 +83,8 @@ struct OpenKeyEventTapTests {
         #expect(safariBreaker == .emptyCharBreaker(emptyChar: 0x202F))
         let excelBreaker = KeystrokeInjector.determineStrategy(backspaceCount: 2, fixRecommendBrowser: true, bundleId: "com.microsoft.Excel", extCode: 0)
         #expect(excelBreaker == .emptyCharBreaker(emptyChar: 0x202F))
+        let geminiBreaker = KeystrokeInjector.determineStrategy(backspaceCount: 2, fixRecommendBrowser: true, bundleId: "com.google.GeminiMacOS", extCode: 0)
+        #expect(geminiBreaker == .emptyCharBreaker(emptyChar: 0x202F))
         
         // Non-browser apps (Teams, Antigravity, Slack, Endo) use standardBackspace (REQ-021, ADR-022)
         let nonBrowserApps = [
@@ -139,9 +141,11 @@ struct OpenKeyEventTapTests {
         let evWithEmptyFlags = try #require(injector.makeKeyboardEvent(virtualKey: KeystrokeInjector.keyCodeDelete, keyDown: true, flags: []))
         #expect(evWithEmptyFlags.flags.contains(.maskNonCoalesced))
 
-        // 3. Paced replacement interleaves sleeps between backspaces and before Unicode commit
+        // 3. Paced replacement interleaves sleeps between backspaces and before Unicode commit,
+        //    and uses a non-ANSI-A virtualKey (never 0 / kVK_ANSI_A) to avoid held-'a' key rollover drops
         var trace: [String] = []
         var timestamps: [CGEventTimestamp] = []
+        var unicodePayload = ""
         injector.executeReplacement(
             strategy: .pacedBackspace(delayMicroseconds: 2_000),
             backspaceCount: 2,
@@ -151,12 +155,21 @@ struct OpenKeyEventTapTests {
                 let kind = (ev.type == .keyDown) ? "down" : "up"
                 trace.append("\(kind):\(key)")
                 timestamps.append(ev.timestamp)
+                if key == Int64(KeystrokeInjector.keyCodeUnicode) && ev.type == .keyDown {
+                    var buf = [UniChar](repeating: 0, count: 16)
+                    var len = 0
+                    ev.keyboardGetUnicodeString(maxStringLength: buf.count, actualStringLength: &len, unicodeString: &buf)
+                    unicodePayload = String(utf16CodeUnits: buf, count: len)
+                }
             },
             sleepMicroseconds: { us in
                 trace.append("sleep:\(us)")
             }
         )
-        #expect(trace == ["down:51", "up:51", "sleep:2000", "down:51", "up:51", "sleep:2000", "down:0", "up:0"])
+        #expect(KeystrokeInjector.keyCodeUnicode != 0, "Unicode injection must never reuse kVK_ANSI_A (0)")
+        let uKey = KeystrokeInjector.keyCodeUnicode
+        #expect(trace == ["down:51", "up:51", "sleep:2000", "down:51", "up:51", "sleep:2000", "down:\(uKey)", "up:\(uKey)"])
+        #expect(unicodePayload == "ết")
         #expect(timestamps.count == 6)
         for i in 1..<timestamps.count {
             #expect(timestamps[i] > timestamps[i - 1], "Every posted event must have strictly monotonic timestamp")
