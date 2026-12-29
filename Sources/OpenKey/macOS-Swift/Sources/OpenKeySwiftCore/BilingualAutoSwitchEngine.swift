@@ -55,8 +55,6 @@ func stringToTargetKeys(_ str: String) -> [UInt32] {
 
 extension VietnameseEngineState {
     
-    nonisolated(unsafe) private static var enKeys: [UInt32] = []
-    
     func effectiveLanguagePriority() -> LanguagePriority {
         return (vLanguage == 1) ? .vietnameseFirst : .englishFirst
     }
@@ -120,7 +118,6 @@ extension VietnameseEngineState {
         specialChar.removeAll()
         typingStates.removeAll()
         if !previousWords.isEmpty { previousWords.removeLast() }
-        if consecutiveEnglishWordCount > 0 { consecutiveEnglishWordCount -= 1 }
         
         let utf16 = Array(undo.originalComposedString.utf16)
         return OKHookSnapshot(
@@ -129,8 +126,7 @@ extension VietnameseEngineState {
             newCharCount: UInt8(min(255, utf16.count)),
             extCode: HookExtCode.delete,
             shouldSendControlKey: false,
-            utf16Chars: utf16,
-            languageSwitchRequest: -1
+            utf16Chars: utf16
         )
     }
     
@@ -166,7 +162,6 @@ extension VietnameseEngineState {
         let hasStrokeD = (0..<Int(index)).contains { CHR($0) == KEY_D && typingWord[$0].hasCircumflexOrStroke }
         let hasNoVowel = !(0..<Int(index)).contains { vowelKeySet.contains(CHR($0)) }
         if hasStrokeD && hasNoVowel && capitalCount >= 2 {
-            consecutiveEnglishWordCount = 0
             previousWords.removeAll()
             return false
         }
@@ -202,14 +197,14 @@ extension VietnameseEngineState {
         let replacementWord = resolveWordReplacement(breakKeyCode: breakKeyCode, priority: priority, fullRawStr: fullRawStr, fullRawLower: fullRawLower, stdRawLower: stdRawLower, composed: composed, composedLower: composedLower, fullKeys: fullKeys, hasAnyDiacritic: hasAnyDiacritic, bigramWord: bigramWord, dict: dict)
 
         let isTransformed = hasAnyDiacritic || composed != fullRawStr || isTrailingDoubledToneEscape
-        let (shouldRestore, targetKeys) = shouldRestoreCurrentWord(breakKeyCode: breakKeyCode, priority: priority, fullRawLower: fullRawLower, stdRawLower: stdRawLower, composedLower: composedLower, fullRawStr: fullRawStr, hasAnyDiacritic: hasAnyDiacritic, isTransformed: isTransformed, isTrailingDoubledToneEscape: isTrailingDoubledToneEscape, fullKeys: fullKeys, replacementWord: replacementWord, dict: dict)
+        let (shouldRestore, targetKeys) = shouldRestoreCurrentWord(breakKeyCode: breakKeyCode, priority: priority, fullRawLower: fullRawLower, stdRawLower: stdRawLower, composed: composed, composedLower: composedLower, fullRawStr: fullRawStr, hasAnyDiacritic: hasAnyDiacritic, isTransformed: isTransformed, isTrailingDoubledToneEscape: isTrailingDoubledToneEscape, fullKeys: fullKeys, replacementWord: replacementWord, dict: dict)
 
         let currentIsEnglish = isCurrentWordEnglish(shouldRestore: shouldRestore, replacementWord: replacementWord, fullRawLower: fullRawLower, composedLower: composedLower, dict: dict)
         if tryRewriteTwoWordLookback(breakKeyCode: breakKeyCode, currentIsEnglish: currentIsEnglish, shouldRestore: shouldRestore, targetKeys: targetKeys, fullKeys: fullKeys, handleCode: handleCode, dict: dict) {
             return true
         }
 
-        if tryRestoreCompoundToken(breakKeyCode: breakKeyCode, handleCode: handleCode, shouldRestore: shouldRestore, targetKeys: targetKeys, fullKeys: fullKeys, hasAnyDiacritic: hasAnyDiacritic) {
+        if tryRestoreCompoundToken(breakKeyCode: breakKeyCode, handleCode: handleCode, shouldRestore: shouldRestore, targetKeys: targetKeys, fullKeys: fullKeys, hasAnyDiacritic: hasAnyDiacritic, isCurrentVietnamese: isVietnameseWord(composed: composed, raw: fullRawStr)) {
             return true
         }
 
@@ -221,7 +216,16 @@ extension VietnameseEngineState {
         }
     }
     
-    private func keysToString(_ keys: [UInt32]) -> String {
+    /// A tone key inside a priority English word ("docs" -> "dóc") is a coincidence, not Vietnamese intent.
+    /// Look-back homographs ("sex" -> "sẽ", "max" -> "mã") are Vietnamese first in V mode.
+    func isVietnameseWord(composed: String, raw: String) -> Bool {
+        let dict = VietnameseDictionary.shared
+        let composedLower = composed.lowercased()
+        let rawLower = raw.lowercased()
+        return dict.isValidVietnameseSyllable(composedLower) && (composedLower == rawLower || !dict.englishPriorityWords.contains(rawLower))
+    }
+
+    func keysToString(_ keys: [UInt32]) -> String {
         var chars: [Character] = []
         for k in keys {
             if (k & PURE_CHARACTER_MASK) != 0 {
@@ -264,7 +268,6 @@ extension VietnameseEngineState {
             )
         )
         if previousWords.count > 2 { previousWords.removeFirst(previousWords.count - 2) }
-        consecutiveEnglishWordCount += 1
     }
 
     private func tryCollapseDuplicateEnglishWord(
@@ -353,7 +356,6 @@ extension VietnameseEngineState {
                 wasRestoredToEnglish: true
             ))
             if previousWords.count > 2 { previousWords.removeFirst(previousWords.count - 2) }
-            consecutiveEnglishWordCount += 1
             startNewSessionInternal()
             tempDisableKey = false
             return (nil, true)
@@ -456,6 +458,7 @@ extension VietnameseEngineState {
         priority: LanguagePriority,
         fullRawLower: String,
         stdRawLower: String,
+        composed: String,
         composedLower: String,
         fullRawStr: String,
         hasAnyDiacritic: Bool,
@@ -472,10 +475,13 @@ extension VietnameseEngineState {
             return (false, fullKeys)
         } else if isTransformed {
             let isValidVn = dict.isValidVietnameseSyllable(composedLower)
+            let isVietnameseCompound = !compoundSegments.isEmpty &&
+                compoundSegments.allSatisfy(\.isVietnameseCompoundPart) &&
+                isVietnameseWord(composed: composed, raw: fullRawStr)
             let restoreKeys: [UInt32]? = {
                 if isTrailingDoubledToneEscape {
                     return Array(fullKeys.dropLast())
-                } else if !wordStartOk {
+                } else if !wordStartOk && !isVietnameseCompound {
                     return fullKeys
                 } else if breakKeyCode == KEY_QUOTE && fullRawLower.hasSuffix("n") {
                     return fullKeys
@@ -495,7 +501,7 @@ extension VietnameseEngineState {
                 return nil
             }()
             if let rk = restoreKeys {
-                return (true, rk)
+                return (keysToString(rk) != composed, rk)
             }
         }
         return (false, fullKeys)
@@ -570,10 +576,6 @@ extension VietnameseEngineState {
         let restoredStr = keysToString(curKeys)
         previousWords.append(PreviousWordEntry(rawString: restoredStr, composedString: restoredStr, rawKeys: curKeys, composedWord: curKeys, wasRestoredToEnglish: true))
         if previousWords.count > 2 { previousWords.removeFirst(previousWords.count - 2) }
-        consecutiveEnglishWordCount += 2
-        if consecutiveEnglishWordCount >= 3 {
-            hookOutput.languageSwitchRequest = 0
-        }
         return true
     }
 
@@ -583,18 +585,23 @@ extension VietnameseEngineState {
         shouldRestore: Bool,
         targetKeys: [UInt32],
         fullKeys: [UInt32],
-        hasAnyDiacritic: Bool
+        hasAnyDiacritic: Bool,
+        isCurrentVietnamese: Bool
     ) -> Bool {
         guard breakKeyCode == KEY_SPACE, !wordStartOk, !compoundSegments.isEmpty else { return false }
-        guard compoundSegments.contains(where: { $0.wasTransformed }) else { return false }
+        let transformed = compoundSegments.filter(\.wasTransformed)
+        // "max-width": "width" cannot be Vietnamese and nothing else can only be Vietnamese, so "mã" was meant as "max".
+        let isEnglishCompound = !(isCurrentVietnamese && compoundSegments.allSatisfy(\.isVietnamese)) &&
+            !transformed.isEmpty && transformed.allSatisfy(\.isEnglishHomograph)
+        guard isEnglishCompound || transformed.contains(where: { !$0.isVietnameseCompoundPart }) else { return false }
         guard !hasAnyDiacritic || shouldRestore else { return false }
 
         var totalBackspace = Int(index)
         var combinedKeys: [UInt32] = []
         for seg in compoundSegments {
-            totalBackspace += seg.screenLength + 1
+            totalBackspace += seg.screenLength + seg.separatorKeys.count
             combinedKeys.append(contentsOf: seg.rawKeys)
-            combinedKeys.append(seg.separatorKey)
+            combinedKeys.append(contentsOf: seg.separatorKeys)
         }
         let curKeys = shouldRestore ? targetKeys : fullKeys
         combinedKeys.append(contentsOf: curKeys)
@@ -614,6 +621,8 @@ extension VietnameseEngineState {
         index = UInt8(min(maxBuff, curKeys.count))
         stateIndex = index
         tempDisableKey = false
+        // The saved states hold the composed segments ("người") that were just replaced on screen by raw keys.
+        typingStates.removeAll()
         compoundSegments.removeAll()
         autoRestoreUndoState = nil
         return true
@@ -726,116 +735,8 @@ extension VietnameseEngineState {
                 wasRestoredToEnglish: isEng
             ))
             if previousWords.count > 2 { previousWords.removeFirst(previousWords.count - 2) }
-            if isEng {
-                consecutiveEnglishWordCount += 1
-                if consecutiveEnglishWordCount >= 3 {
-                    hookOutput.languageSwitchRequest = 0
-                }
-            } else {
-                consecutiveEnglishWordCount = 0
-            }
         } else {
             previousWords.removeAll()
-            if breakKeyCode == KEY_COMMA && (isEng || !wordStartOk) {
-                consecutiveEnglishWordCount += 1
-            } else if breakKeyCode != KEY_COMMA || !isEng {
-                consecutiveEnglishWordCount = 0
-            }
         }
-    }
-    
-    func handleEnglishModeKeyEvent(keyCode: UInt16, capsStatus: UInt8, otherControlKey: Bool) -> OKHookSnapshot {
-        lock.lock()
-        defer { lock.unlock() }
-        
-        if otherControlKey { Self.enKeys.removeAll(); wordStartOk = true; return OKHookSnapshot(code: HookCodeState.doNothing) }
-        if keyCode == KEY_DELETE { if !Self.enKeys.isEmpty { Self.enKeys.removeLast() }; return OKHookSnapshot(code: HookCodeState.doNothing) }
-        
-        let isAlphaKey = !isNumberKey(keyCode) && !charKeyCode.contains(keyCode)
-        let isBreak = breakCode.contains(keyCode) || keyCode == KEY_SPACE
-        
-        if !isBreak && isAlphaKey && Self.enKeys.count < maxBuff {
-            let caps = (capsStatus == 1) || (capsStatus == 2 && isAlphaKey)
-            Self.enKeys.append(UInt32(keyCode) | (caps ? CAPS_MASK : 0))
-            return OKHookSnapshot(code: HookCodeState.doNothing)
-        }
-        
-        if isBreak {
-            let isCompoundSep = (keyCode == KEY_DOT || (keyCode == KEY_MINUS && capsStatus == 1) || keyCode == KEY_SLASH || (keyCode == KEY_2 && capsStatus == 1))
-            let savedEnKeys = Self.enKeys
-            let canReplay = wordStartOk && !savedEnKeys.isEmpty
-            Self.enKeys.removeAll()
-            wordStartOk = !isCompoundSep
-            
-            guard canReplay else {
-                return OKHookSnapshot(code: HookCodeState.doNothing)
-            }
-            
-            var rawChars: [Character] = []
-            for entry in savedEnKeys {
-                let c = keyCodeToCharacter(entry)
-                if let sc = UnicodeScalar(c), c != 0 { rawChars.append(Character(sc)) }
-            }
-            let rawStr = String(rawChars)
-            let rawLower = rawStr.lowercased()
-            let dict = VietnameseDictionary.shared
-            if dict.englishWords.contains(rawLower) || dict.englishPriorityWords.contains(rawLower) {
-                return OKHookSnapshot(code: HookCodeState.doNothing)
-            }
-            
-            clearBuffersInternal()
-            for entry in savedEnKeys {
-                let kCode = UInt16(entry & CHAR_MASK)
-                let cStat: UInt8 = (entry & CAPS_MASK) != 0 ? 1 : 0
-                isCaps = (cStat == 1)
-                hookOutput.code = HookCodeState.doNothing
-                insertState(keyCode: kCode, caps: isCaps)
-                if !isSpecialKey(kCode) || tempDisableKey {
-                    insertKey(keyCode: kCode, caps: isCaps)
-                } else {
-                    handleMainKey(data: kCode, caps: isCaps)
-                }
-                if !isKeyD(kCode) {
-                    checkGrammar(deltaBackSpace: -1)
-                }
-                if hookOutput.code == HookCodeState.restore {
-                    let swallowedEntry = UInt32(kCode) | (isCaps ? CAPS_MASK : 0)
-                    droppedKeys.append((key: swallowedEntry, pos: Int(index)))
-                    insertKey(keyCode: kCode, caps: isCaps)
-                    if stateIndex > 0 { stateIndex -= 1 }
-                }
-            }
-            checkSpelling(forceCheckVowel: true)
-            let hasDiacritic = (0..<Int(index)).contains { typingWord[$0].hasAnyDiacritic }
-            let composedStr = getComposedWordInternal()
-            clearBuffersInternal()
-            
-            if !tempDisableKey && hasDiacritic && dict.isValidVietnameseSyllable(composedStr) {
-                vLanguage = 1
-                consecutiveEnglishWordCount = 0
-                var outUTF16 = Array(composedStr.utf16)
-                var shouldSendCtrl = false
-                let baseBreakChar = keyCodeToCharacter(UInt32(keyCode))
-                let shiftedBreakChar = keyCodeToCharacter(UInt32(keyCode) | ((capsStatus == 1) ? CAPS_MASK : 0))
-                let breakChar = (baseBreakChar != 0) ? (shiftedBreakChar != 0 ? shiftedBreakChar : baseBreakChar) : 0
-                if breakChar != 0 {
-                    outUTF16.append(breakChar)
-                } else {
-                    shouldSendCtrl = true
-                }
-                return OKHookSnapshot(
-                    code: HookCodeState.willProcess,
-                    backspaceCount: UInt8(min(255, savedEnKeys.count)),
-                    newCharCount: UInt8(min(255, outUTF16.count)),
-                    extCode: HookExtCode.wordBreak,
-                    shouldSendControlKey: shouldSendCtrl,
-                    utf16Chars: outUTF16,
-                    languageSwitchRequest: 1
-                )
-            }
-        } else {
-            Self.enKeys.removeAll()
-        }
-        return OKHookSnapshot(code: HookCodeState.doNothing)
     }
 }

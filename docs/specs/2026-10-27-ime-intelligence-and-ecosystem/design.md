@@ -317,3 +317,26 @@
 - **`AutoWordingEngine.swift` & `CandidateBarController.swift`**:
   - In `AutoWordingEngine.updateCandidates(_:)`, inside `DispatchQueue.main.async`, verify `guard self.activeCandidates == copy else { return }` before invoking `callback(copy)`.
   - In `CandidateBarController.handleCandidatesUpdated(_:)`, move the `"Show candidate bar"` log inside the debounced `workItem` and check `guard AutoWordingEngine.shared.activeCandidates == candidates else { return }` on `@MainActor` after `CaretPositionResolver.resolveCaretScreenPoint()`.
+
+### 11.17 Injection Strategy, Edit Integrity & Diagnostic Log (`REQ-031`, `REQ-032`, `REQ-033`, `ADR-031`..`ADR-033`)
+- **`KeystrokeInjector.swift`**: `pacedBackspaceBundlePrefixes`, `browserBundlePrefixes`, `keyCodeUnicode`, `determineStrategy(...)`.
+- **`VietnameseEngine.swift`**: `CompoundSegmentRecord.separatorKeys`, `.isVietnamese`, `.isEnglishHomograph`, `.startedAtWordStart`; `handleDeleteKey()` pops the closed segment and restores `wordStartOk` and the segment's raw keystrokes.
+- **`BilingualAutoSwitchEngine.swift`**: `isVietnameseWord(composed:raw:)`, `shouldRestoreCurrentWord(...)`, `tryRestoreCompoundToken(...)` with `isEnglishCompound`. `languageSwitchRequest` and `consecutiveEnglishWordCount` (11.6) are removed. The English-mode replay (`handleEnglishModeKeyEvent`, `OKEngineHandleEnglishModeKeyEvent`) is removed: `REQ-029` left it unreachable.
+- **`VietnameseEngine+Phonotactics.swift`**: `insertAOE(data:caps:)` redraws from the first vowel whose horn it cleared.
+- **`EventTapCoordinator.swift`**: `init(logger:)`, `evaluateKeyEvent(_:)`, `recoverFromTapDisable(_:)`.
+- **`OpenKeyLogger.swift`**: `defaultLogDirectory(bundleIdentifier:)`, call-time timestamps.
+
+Invariants, checked together by `midSentenceEditingFuzz`:
+- **INV-1**: `compoundSegments.last.separatorKeys` equals the separators on screen after that segment.
+- **INV-2**: A replacement never deletes a character left of where the current edit started.
+- **INV-3**: After every key, a non-empty composed buffer is a suffix of the text left of the caret.
+
+| State | Event | Next state | Effect |
+| :--- | :--- | :--- | :--- |
+| Word | `/` `-` `.` `_` | Separator | Append segment |
+| Separator | same separator or digit | Separator | Append to `separatorKeys` |
+| Separator | Backspace, more left | Separator | Drop one `separatorKeys` entry |
+| Separator | Backspace, last one | Word | Pop segment, reopen the previous word |
+| Word after segments | Space, restore | Raw | Replace the whole token, clear segments and saved states |
+| Word after segments | Space, keep | Idle | Clear segments |
+| Any | Click, arrow, tap disabled | Idle | Reset session |

@@ -25,7 +25,7 @@ public final class OpenKeyLogger: @unchecked Sendable {
     public static let shared = OpenKeyLogger()
     
     private let lock = NSLock()
-    private let queue = DispatchQueue(label: "com.tuyenmai.openkey.logger", qos: .utility)
+    let queue = DispatchQueue(label: "com.tuyenmai.openkey.logger", qos: .utility)
     
     private var _isEnabled: Bool = false
     public var isEnabled: Bool {
@@ -50,11 +50,18 @@ public final class OpenKeyLogger: @unchecked Sendable {
     public var logDirectoryURL: URL {
         lock.withLock {
             if let custom = customLogDirectoryURL { return custom }
-            let logsDir = FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
-                .appendingPathComponent("Logs", isDirectory: true)
-                .appendingPathComponent("OpenKeySwift", isDirectory: true)
-            return logsDir
+            return Self.defaultLogDirectory(bundleIdentifier: Bundle.main.bundleIdentifier)
         }
+    }
+
+    /// Test runners and scripts share this code, and version retention truncates the file, so only the app may own the live log.
+    static func defaultLogDirectory(bundleIdentifier: String?) -> URL {
+        guard bundleIdentifier == "com.tuyenmai.openkey.swift" else {
+            return FileManager.default.temporaryDirectory.appendingPathComponent("OpenKeySwift-dev", isDirectory: true)
+        }
+        return FileManager.default.urls(for: .libraryDirectory, in: .userDomainMask).first!
+            .appendingPathComponent("Logs", isDirectory: true)
+            .appendingPathComponent("OpenKeySwift", isDirectory: true)
     }
     
     public var logFileURL: URL {
@@ -143,19 +150,20 @@ public final class OpenKeyLogger: @unchecked Sendable {
         guard isEnabled else { return }
         let msg = message()
         let cat = category.rawValue
+        let timestamp = Date()
         queue.async { [weak self] in
             guard let self = self else { return }
-            self.appendLogEntry(category: cat, message: msg)
+            self.appendLogEntry(category: cat, message: msg, timestamp: timestamp)
         }
     }
     
-    private func appendLogEntry(category: String, message: String) {
+    private func appendLogEntry(category: String, message: String, timestamp: Date) {
         let file = logFileURL
         if !FileManager.default.fileExists(atPath: file.path) {
             recreateLogFile(stamp: resolvedVersionStamp)
         }
         
-        let now = dateFormatter.string(from: Date())
+        let now = dateFormatter.string(from: timestamp)
         let line = "[\(now)] [\(category)] \(message)\n"
         guard let lineData = line.data(using: .utf8) else { return }
         

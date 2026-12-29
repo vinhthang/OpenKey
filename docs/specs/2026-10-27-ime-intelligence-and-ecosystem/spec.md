@@ -176,6 +176,7 @@ Following internet research into macOS Vietnamese IME failure modes (OpenKey, EV
   2. Typing Vietnamese phrases using those same syllables followed by Vietnamese words (`"em í ạ "`, `"cả nhà "`, `"bán hàng "`) keeps all words in Vietnamese.
 
 ### `REQ-019` — Inline Vietnamese Mode Retention (1–2 English Words) & 3+ Word Bidirectional Auto-Switch (`ADR-018`)
+- Current contract: items 2–4 and the mode-switch half of AC 2 are retired by [`REQ-029`](#req-029--english-mode-pure-passthrough--elimination-of-autonomous-language-mode-switching-adr-029). Only item 1 and AC 1 still govern. `languageSwitchRequest` and `consecutiveEnglishWordCount`, which nothing read after `REQ-029`, are removed; Vietnamese mode simply stays on.
 - **Statement**: To optimize for Vietnamese sentences containing 1–2 embedded English words while still supporting full English sentences:
   1. **1–2 English Words Stay in Vietnamese Mode**: Restoring 1 or 2 consecutive English words (`consecutiveEnglishWordCount < 3`) MUST keep `vLanguage == 1` (`OKHookSnapshot.languageSwitchRequest == -1`) so the user's very next Vietnamese word immediately composes in Vietnamese.
   2. **3+ Consecutive English Words Switch to English Mode**: When `consecutiveEnglishWordCount >= 3` at a word break in Vietnamese mode, `OKHookSnapshot.languageSwitchRequest` MUST emit `0` (`EventTapCoordinator` switches `settings.language = 0`).
@@ -292,3 +293,47 @@ Following internet research into macOS Vietnamese IME failure modes (OpenKey, EV
   2. Typing uppercase `"I "` (`Shift+I` + `Space`) emits `backspaceCount == 0` (`code == HookCodeState.doNothing`) and sets `OKEngineGetEffectiveLanguagePriority() == .englishFirst`, while lowercase `"i "` still auto-capitalizes to `"I "`.
   3. Typing `"we"`, `"with"`, `"what"`, `"when"`, `"where"`, `"which"`, `"while"`, or `"window"` in Vietnamese Telex mode immediately reverts `"ư"` to `"w"` on the second keystroke (`"we"`, `"wi"`, `"wh"`) without leaving `"ưe"`, `"ưi"`, or `"ưh"` on screen.
   4. Rapidly updating candidates in `AutoWordingEngine` only invokes `onCandidatesChanged` for the latest candidate list when drained on the main thread.
+
+### `REQ-031` — Per-Application Injection Strategy & Collision-Free Unicode Key Code (`ADR-031`)
+- **Source intent**: Behavior shipped in `f728781` and the working tree of 2026-12-28 without a governing requirement (review finding P2, 2026-12-29).
+- **Statement**: WHEN `KeystrokeInjector` replaces text, it SHALL select the strategy from the frontmost bundle ID and post Unicode text on a key code that no ANSI/ISO typing key uses:
+  1. `app.rusty-teams*` uses `.pacedBackspace` (2 ms per step, 60 ms total ceiling).
+  2. `browserBundlePrefixes`, including `com.google.GeminiMacOS`, uses `.emptyCharBreaker` (`U+202F`) while `fixRecommendBrowser` is on.
+  3. Unicode events use `keyCodeUnicode` (`0x5F`), never `0` (`kVK_ANSI_A`).
+- **Acceptance Criteria**:
+- AC-031-1 — Success: `determineStrategy` returns the strategy above for Rusty Teams and Gemini when `backspaceCount > 0`.
+- AC-031-2 — Boundary/failure: `determineStrategy` returns `.standardBackspace` when `backspaceCount == 0`, and no injected Unicode event carries key code `0`.
+
+### `REQ-032` — Edits Never Touch Text Outside the Current Edit (`ADR-032`)
+- **Source intent**: User report, 2026-12-29: "it was not correct input before, but I can't reprocedure it, like input is in the middle of a sentence"; and review findings P1 of the same date.
+- **Statement**: The engine SHALL keep its buffers equal to the text it put on screen, so that a replacement only deletes characters belonging to the current edit:
+  1. WHEN Backspace removes a compound separator, THE engine SHALL drop the segment it closed. WHEN a compound is restored to raw keys, THE engine SHALL discard the saved composed states of its segments.
+  2. THE engine SHALL count every separator and digit between segments when it restores a compound.
+  3. WHEN a key changes several vowels (`ươ` + `o` → `uô`), THE engine SHALL redraw all of them.
+  4. WHEN every part of a token joined only by `/` or `-` is a valid Vietnamese syllable, and no part is a toned reading of an `englishPriorityWords` entry (`docs`, `test`), THE engine SHALL keep the token. Look-back homographs (`sex`/`"sẽ"`, `max`/`"mã"`) count as Vietnamese. A Vietnamese part stays when another part is English (`"có/docs "`), unless every toned part is a homograph of an English word: then the token is English and is restored whole (`"max-width "`, `"if/else "`). Other compounds still restore per `REQ-023`.
+  5. IF the restored text equals the text on screen, THEN THE engine SHALL inject nothing.
+- **Acceptance Criteria**:
+- AC-032-1 — Success: With `"xin chào "` before the caret, `casi/`, Backspace ×3, Space leaves `"xin chào c "`. `"và/hoặc "`, `"anh/chị "`, `"nam-nữ "`, `"mã-số "` and `"sẽ/đã "` survive, while `"foo.bars "`, `"my_vars "`, `"test/docs "`, `"max-width "` and `"if/else "` stay raw. A word closed by a separator and reopened with Backspace continues exactly as if the separator had never been typed.
+- AC-032-2 — Boundary/failure: `"conffiguration "` and `"essim "` end with `backspaceCount == 0` and `code == doNothing`. Seeded random mid-sentence editing (clicks, arrows, Backspace, separators) never changes text outside the current edit.
+
+### `REQ-033` — Diagnostic Log Privacy & Fidelity (`ADR-033`)
+- **Source intent**: Review findings P1 and P2, 2026-12-29: key codes typed in terminals and excluded apps were logged, tap timeouts were not, and a unit test erased the live log.
+- **Statement**: THE debug log SHALL record key values only for keys the engine processes, and SHALL be writable only by the installed app:
+  1. Every bypass path logs its reason and the app, without a key code. `REQ-013` secure-input redaction is unchanged.
+  2. WHEN macOS disables the event tap, THE app SHALL log the reason, re-enable the tap and reset the session.
+  3. Each entry carries the time of the logging call.
+  4. A process whose bundle ID is not `com.tuyenmai.openkey.swift` SHALL use a temporary log directory.
+- **Acceptance Criteria**:
+- AC-033-1 — Success: Keys sent to a terminal, an excluded app, Spotlight, English mode or a shortcut log `reason=` and no key code. Timeout and user-input disables each log one line.
+- AC-033-2 — Boundary/failure: Two calls 80 ms apart, written later in one batch, keep timestamps at least 70 ms apart. A test process never resolves `~/Library/Logs/OpenKeySwift`.
+
+---
+
+## 3. Approvals and Lifecycle History
+
+- **First entered In-Testing**: `Unknown` (not recorded by this imported package; the owner must resolve it before `In-Testing`)
+- `2026-12-29` — `In-Progress` (unchanged). The owner authorized fixing all P1 and P2 review findings ("then you fix all these p1 and p2"). This covers Task 28, `REQ-031`..`REQ-033` and the `REQ-019` annotation. It does not cover commit, deployment or release.
+- `2026-12-29` — `In-Progress` (unchanged). Re-review found that `REQ-032` item 4 excluded every English word, so `"mã-số"` reverted to `max-soos`. The owner approved the fix and the new wording ("Apply the fix"). Task 28.7.
+- `2026-12-30` — `In-Progress` (unchanged). The owner approved installing the build ("Build and install"). Task 28.6.
+- `2026-12-30` — `In-Progress` (unchanged). A third review found that `REQ-032` item 4 turned English compounds such as `max-width` into `mã-width`. The owner asked for the review's issues to be fixed ("if there are issues, then you fix them"). Item 4, AC-032-1 and the `REQ-019` note are amended. Tasks 28.9 to 28.11. It does not cover commit or a new install.
+- `2026-12-30` — `In-Progress` (unchanged). The owner approved installing that build ("Build and install") and committing and pushing the work ("then commit and push code"). Task 28.12.

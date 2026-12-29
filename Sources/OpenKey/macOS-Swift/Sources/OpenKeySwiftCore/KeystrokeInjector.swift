@@ -14,6 +14,9 @@ public final class KeystrokeInjector: @unchecked Sendable {
     
     // Key codes
     public static let keyCodeDelete: CGKeyCode = 51
+    // Valid Carbon printable keycode (kVK_JIS_KeypadComma = 0x5F) that never collides with
+    // physically held ANSI/ISO typing keys (notably kVK_ANSI_A = 0x00 during fast 'a'+tone rollover).
+    public static let keyCodeUnicode: CGKeyCode = 0x5F
     
     // Special empty breaker characters
     public static let narrowNoBreakSpace: UInt16 = 0x202F // Standard browsers / recommendation (U+202F)
@@ -37,7 +40,8 @@ public final class KeystrokeInjector: @unchecked Sendable {
         "com.operasoftware",
         "com.vivaldi",
         "com.kagi",
-        "com.microsoft.Excel"
+        "com.microsoft.Excel",
+        "com.google.GeminiMacOS"
     ]
     
     public init() {}
@@ -127,10 +131,10 @@ public final class KeystrokeInjector: @unchecked Sendable {
         while startIndex < utf16CodeUnits.count {
             let endIndex = min(startIndex + chunkSize, utf16CodeUnits.count)
             let chunk = Array(utf16CodeUnits[startIndex..<endIndex])
-            if let down = makeKeyboardEvent(virtualKey: 0, keyDown: true, unicodeUnits: chunk) {
+            if let down = makeKeyboardEvent(virtualKey: Self.keyCodeUnicode, keyDown: true, unicodeUnits: chunk) {
                 postEvent(down)
             }
-            if let up = makeKeyboardEvent(virtualKey: 0, keyDown: false, unicodeUnits: chunk) {
+            if let up = makeKeyboardEvent(virtualKey: Self.keyCodeUnicode, keyDown: false, unicodeUnits: chunk) {
                 postEvent(up)
             }
             startIndex = endIndex

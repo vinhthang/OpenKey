@@ -767,9 +767,9 @@ struct OpenKeyEngineTests {
         #expect(candidatesE[1].text == "sẽ", "Expected 'sẽ' at index 1 for .englishFirst, got '\(candidatesE.count > 1 ? candidatesE[1].text : "")'")
     }
 
-    // REQ-019: Inline Vietnamese mode retention (1-2 English words) and 3+ word bidirectional auto-switch
-    @Test("REQ-019: Inline Vietnamese mode retention (1-2 English words) and 3+ word bidirectional auto-switch")
-    func inlineModeRetentionAndBidirectionalSwitch() {
+    // REQ-019, REQ-029: English words typed inline never leave Vietnamese mode
+    @Test("REQ-019, REQ-029: Vietnamese keeps composing after any number of inline English words")
+    func inlineModeRetention() {
         OKEngineInit()
         OKEngineSyncConfig(1, 0, 1, 1, 1, 1, 1, 0, 0, 0, 0)
         
@@ -780,24 +780,8 @@ struct OpenKeyEngineTests {
         
         OKEngineResetSession()
         var screen3 = VirtualScreen()
-        screen3.typeASCII("check")
-        let snap1 = screen3.typeKey(49)
-        #expect(snap1.languageSwitchRequest == -1)
-        screen3.typeASCII("with")
-        let snap2 = screen3.typeKey(49)
-        #expect(snap2.languageSwitchRequest == -1)
-        screen3.typeASCII("more")
-        let snap3 = screen3.typeKey(49)
-        #expect(snap3.languageSwitchRequest == 0)
-        
-        OKEngineResetSession()
-        let enKeys = [45, 4, 31, 13, 1, 49] // "nhows "
-        var lastEnSnap = OKHookSnapshot()
-        for k in enKeys {
-            lastEnSnap = OKEngineHandleEnglishModeKeyEvent(UInt16(k), 0, false)
-        }
-        #expect(lastEnSnap.languageSwitchRequest == 1)
-        #expect(lastEnSnap.decodedString == "nhớ ")
+        screen3.typeASCII("check with more code nhaf ")
+        #expect(screen3.text == "check with more code nhà ")
     }
 
     // REQ-020: Single-backspace undo and re-conversion lock
@@ -985,8 +969,12 @@ struct OpenKeyEngineTests {
     func cohesionAndLoggerQueueSerialization() {
         OKEngineInit()
         OKEngineResetSession()
-        OpenKeyLogger.shared.checkVersionRetention()
-        OpenKeyLogger.shared.clearLog()
+        let logger = OpenKeyLogger()
+        let dir = FileManager.default.temporaryDirectory.appendingPathComponent("OpenKeyQueueLogs-\(UUID().uuidString)")
+        defer { try? FileManager.default.removeItem(at: dir) }
+        logger.configureForTesting(logDirectoryURL: dir, appVersionStamp: "queue-test")
+        logger.checkVersionRetention()
+        logger.clearLog()
         #expect(OKEngineGetEffectiveLanguagePriority() == .vietnameseFirst)
     }
 
